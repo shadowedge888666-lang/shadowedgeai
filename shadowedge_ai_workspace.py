@@ -27,7 +27,68 @@ from email.mime.text import MIMEText
 
 
 # ==============================================================================
-# 0. 影鋒設計（ShadowEdge Design）品牌與系統設定區
+# 0. 原子寫入工具（.tmp + os.replace 防並發損毀）與 Secrets JSON 還原
+# ==============================================================================
+def atomic_write_text(target_path: Path, content: str) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.remove(tmp_name)
+        raise
+
+
+def atomic_write_json(target_path: Path, data: dict | list) -> None:
+    atomic_write_text(target_path, json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def atomic_write_bytes(target_path: Path, raw_bytes: bytes) -> None:
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target_path)
+    except Exception:
+        if os.path.exists(tmp_name):
+            os.remove(tmp_name)
+        raise
+
+
+def get_config_value(key: str, default: str = "") -> str:
+    env_val = os.getenv(key, "").strip()
+    if env_val:
+        return env_val
+    try:
+        if key in st.secrets:
+            raw = st.secrets[key]
+            if isinstance(raw, str):
+                return raw.strip()
+            return json.dumps(raw, ensure_ascii=False)
+    except Exception:
+        pass
+    return default
+
+
+def materialize_json_secret(secret_key: str, default_path: str, runtime_name: str) -> str:
+    content = get_config_value(secret_key, "")
+    if content:
+        out_path = Path(tempfile.gettempdir()) / "shadowedge_runtime_secrets" / runtime_name
+        atomic_write_text(out_path, content)
+        return str(out_path)
+    return default_path
+
+
+# ==============================================================================
+# 1. 影鋒設計（ShadowEdge Design）品牌與系統設定區
 # ==============================================================================
 BRAND_CONFIG = {
     "company_name": "SHADOWEDGE DESIGN",
@@ -72,28 +133,36 @@ MEMBER_PROFILES: Dict[str, Dict[str, str]] = {
     },
 }
 
-# 持久化儲存目錄設定（支援本機快取 + Google Drive 雲端同步）
-DATA_ROOT = Path(os.getenv("DATA_ROOT", "./shadowedge_data"))
+# 持久化儲存目錄與憑證設定（支援 Secrets 還原 + 本機快取 + Google Drive 雲端同步）
+DATA_ROOT = Path(get_config_value("DATA_ROOT", "./shadowedge_data"))
 HISTORY_DIR = DATA_ROOT / "chat_histories"
 KB_DIR = DATA_ROOT / "company_kb"
 IMAGE_DIR = DATA_ROOT / "generated_images"
 QUOTA_FILE = DATA_ROOT / "daily_image_quota.json"
-COMPANY_TOKEN_FILE = Path(os.getenv("COMPANY_TOKEN_FILE", str(DATA_ROOT / "company_token.json")))
-CLIENT_SECRETS_FILE = os.getenv("GOOGLE_CLIENT_SECRETS", "client_secrets.json")
-REDIRECT_URI = os.getenv("OAUTH_REDIRECT_URI", "http://localhost:8501")
 
-# Google Drive 儲存設定：
-# 若指定 DRIVE_STORAGE_FOLDER_ID（或沿用 KB_DRIVE_FOLDER_ID），所有雲端資料會存於該資料夾內；
-# 若留空，會自動在官方雲端硬碟建立「ShadowEdge_Cloud_Storage」資料夾。
-DRIVE_STORAGE_FOLDER_ID = (
-    os.getenv("DRIVE_STORAGE_FOLDER_ID", "").strip()
-    or os.getenv("KB_DRIVE_FOLDER_ID", "").strip()
+CLIENT_SECRETS_FILE = materialize_json_secret(
+    "GOOGLE_CLIENT_SECRETS_JSON",
+    get_config_value("GOOGLE_CLIENT_SECRETS", "client_secrets.json"),
+    "client_secrets.json",
 )
-KB_DRIVE_FOLDER_ID = os.getenv("KB_DRIVE_FOLDER_ID", "").strip()
+COMPANY_TOKEN_FILE = Path(
+    materialize_json_secret(
+        "COMPANY_TOKEN_JSON",
+        get_config_value("COMPANY_TOKEN_FILE", str(DATA_ROOT / "company_token.json")),
+        "company_token.json",
+    )
+)
+REDIRECT_URI = get_config_value("OAUTH_REDIRECT_URI", "http://localhost:8501")
+
+DRIVE_STORAGE_FOLDER_ID = (
+    get_config_value("DRIVE_STORAGE_FOLDER_ID", "").strip()
+    or get_config_value("KB_DRIVE_FOLDER_ID", "").strip()
+)
+KB_DRIVE_FOLDER_ID = get_config_value("KB_DRIVE_FOLDER_ID", "").strip()
 
 # 免費額度控管參數
 MAX_HISTORY_MESSAGES = 19
-DAILY_FREE_IMAGE_LIMIT = int(os.getenv("DAILY_FREE_IMAGE_LIMIT", "3"))
+DAILY_FREE_IMAGE_LIMIT = int(get_config_value("DAILY_FREE_IMAGE_LIMIT", "3"))
 TEXT_MODEL_ID = "gemini-3.5-flash-lite"
 IMAGE_MODEL_ID = "gemini-2.5-flash-image"
 
@@ -115,7 +184,7 @@ for folder in (DATA_ROOT, HISTORY_DIR, KB_DIR, IMAGE_DIR):
 
 
 # ==============================================================================
-# 1. 內建《影鋒設計品牌白皮書》核心知識憲章
+# 2. 內建《影鋒設計品牌白皮書》核心知識憲章
 # ==============================================================================
 SHADOWEDGE_WHITEPAPER_KB = """
 【影鋒設計 ShadowEdge Design 品牌白皮書與內部 SOP】
@@ -153,42 +222,8 @@ SHADOWEDGE_WHITEPAPER_KB = """
 
 
 # ==============================================================================
-# 2. 原子寫入工具（.tmp + os.replace 防並發損毀）與 Google Drive 雲端儲存層
+# 3. 身分驗證與 Google Drive 雲端儲存層
 # ==============================================================================
-def atomic_write_text(target_path: Path, content: str) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, target_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.remove(tmp_name)
-        raise
-
-
-def atomic_write_json(target_path: Path, data: dict | list) -> None:
-    atomic_write_text(target_path, json.dumps(data, ensure_ascii=False, indent=2))
-
-
-def atomic_write_bytes(target_path: Path, raw_bytes: bytes) -> None:
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(target_path.parent), suffix=".tmp")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(raw_bytes)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, target_path)
-    except Exception:
-        if os.path.exists(tmp_name):
-            os.remove(tmp_name)
-        raise
-
-
 def is_authorized_user(email: Optional[str]) -> bool:
     if not email:
         return False
@@ -319,7 +354,6 @@ def drive_upsert_bytes(subfolder: str, filename: str, raw_bytes: bytes) -> Tuple
         if existing:
             file_id = existing[0]["id"]
             drive_svc.files().update(fileId=file_id, media_body=media).execute()
-            # 清理重複同名檔案
             for dup in existing[1:]:
                 try:
                     drive_svc.files().delete(fileId=dup["id"]).execute()
@@ -407,7 +441,6 @@ def load_user_history(email: str) -> List[Dict]:
     fname = _history_filename_for(email)
     local_path = _history_path_for(email)
 
-    # 優先嘗試從 Google Drive 讀取最新紀錄，並同步本機快取
     cloud_bytes = drive_download_bytes("chat_histories", fname)
     if cloud_bytes:
         try:
@@ -516,7 +549,6 @@ def upload_kb_file_to_storage(filename: str, raw_bytes: bytes) -> Tuple[bool, st
 
 
 def get_all_kb_entries() -> List[Tuple[str, bytes, str]]:
-    """彙整本機 company_kb/ 與雲端 company_kb 子資料夾的知識庫檔案，回傳 (檔名, bytes, 來源標籤)"""
     entries: Dict[str, Tuple[bytes, str]] = {}
     for file_path in sorted(KB_DIR.glob("*")):
         if file_path.is_file() and file_path.suffix != ".tmp":
@@ -541,7 +573,7 @@ def get_all_kb_entries() -> List[Tuple[str, bytes, str]]:
 
 
 # ==============================================================================
-# 3. 雙重知識庫檢索（白皮書 + 雲端/本機 company_kb + 官方雲端硬碟唯讀檢索）
+# 4. 雙重知識庫檢索（白皮書 + 雲端/本機 company_kb）
 # ==============================================================================
 def extract_text_from_bytes(filename: str, raw: bytes) -> str:
     ext = Path(filename).suffix.lower()
@@ -570,12 +602,10 @@ def search_local_kb(query: str, max_chars: int = 3500) -> str:
     keywords = [w.lower() for w in re.split(r"[\s,，。？?！!、/]+", query) if len(w) >= 2]
     scored_chunks: List[Tuple[int, str]] = []
 
-    # 1. 先檢索白皮書段落
     for block in SHADOWEDGE_WHITEPAPER_KB.strip().split("\n\n"):
         score = sum(2 for kw in keywords if kw in block.lower())
         scored_chunks.append((score + 1, f"[白皮書] {block.strip()}"))
 
-    # 2. 再檢索雲端/本機 company_kb 檔案
     for fname, raw_bytes, src in get_all_kb_entries():
         text = extract_text_from_bytes(fname, raw_bytes)
         for i in range(0, len(text), 900):
@@ -597,7 +627,7 @@ def search_local_kb(query: str, max_chars: int = 3500) -> str:
 
 
 # ==============================================================================
-# 4. 雙帳號 Google OAuth 驗證與服務連線（含 PKCE code_verifier 持久化）
+# 5. 雙帳號 Google OAuth 驗證與服務連線（含 PKCE code_verifier 持久化）
 # ==============================================================================
 def get_company_credentials() -> Optional[Credentials]:
     if not COMPANY_TOKEN_FILE.exists():
@@ -729,7 +759,6 @@ def handle_oauth_callback() -> None:
         st.session_state.pop("oauth_code_verifier", None)
         _pop_pkce_verifier(state)
 
-        # 嚴格白名單把關：不在名單內立即拒絕，不建立任何 Session
         if not is_authorized_user(email):
             st.session_state.clear()
             st.session_state["auth_error"] = (
@@ -749,11 +778,9 @@ def handle_oauth_callback() -> None:
 
 
 # ==============================================================================
-# 5. AI 工具函式（公司知識庫/雲端硬碟唯讀、個人日曆、二次確認寄信與建行程、安全生圖）
+# 6. AI 工具函式（公司知識庫/雲端硬碟唯讀、個人日曆、二次確認寄信與建行程、安全生圖）
 # ==============================================================================
 def make_tools_for_member(member: Dict[str, str]):
-    """為已通過白名單驗證的成員建立專屬工具集"""
-
     def query_company_knowledge_and_drive(keyword: str) -> str:
         """查詢影鋒設計內部白皮書、雲端/本機知識庫，以及官方帳號 shadowedge888666@gmail.com 雲端硬碟資料（唯讀）。"""
         if not is_authorized_user(member["email"]):
@@ -893,7 +920,7 @@ def make_tools_for_member(member: Dict[str, str]):
                 f"為節省免費 API 額度，請明天再試，或改讓我直接用 HTML/SVG 在右側預覽區繪製向量示意圖。"
             )
 
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
+        api_key = get_config_value("GEMINI_API_KEY", "").strip()
         if not api_key:
             return "系統尚未設定 GEMINI_API_KEY，無法呼叫生圖模型。"
 
@@ -961,7 +988,7 @@ def make_tools_for_member(member: Dict[str, str]):
 
 
 # ==============================================================================
-# 6. 執行二次確認後的外部動作（統一以公司帳號寄信 / 寫入個人日曆）
+# 7. 執行二次確認後的外部動作（統一以公司帳號寄信 / 寫入個人日曆）
 # ==============================================================================
 def execute_pending_action(member: Dict[str, str]) -> Tuple[bool, str]:
     action = st.session_state.get("pending_action")
@@ -1021,7 +1048,7 @@ def execute_pending_action(member: Dict[str, str]) -> Tuple[bool, str]:
 
 
 # ==============================================================================
-# 7. 黑灰白極簡深色系 UI 樣式注入（支援桌面與手機 RWD）
+# 8. 黑灰白極簡深色系 UI 樣式注入（支援桌面與手機 RWD）
 # ==============================================================================
 def inject_shadowedge_css() -> None:
     st.markdown(
@@ -1056,7 +1083,6 @@ def inject_shadowedge_css() -> None:
             max-width: 1440px;
         }
 
-        /* 頂部品牌識別列 */
         .se-topbar {
             display: flex;
             flex-wrap: wrap;
@@ -1106,13 +1132,11 @@ def inject_shadowedge_css() -> None:
             animation: sePulse 2.2s infinite;
         }
 
-        /* 側邊欄極簡化 */
         section[data-testid="stSidebar"] {
             background-color: #0D0D10 !important;
             border-right: 1px solid var(--border-hairline);
         }
 
-        /* 卡片與確認框 */
         .se-card {
             background: var(--bg-elevated);
             border: 1px solid var(--border-hairline);
@@ -1130,7 +1154,6 @@ def inject_shadowedge_css() -> None:
             box-shadow: 0 0 24px rgba(255, 255, 255, 0.07);
         }
 
-        /* 按鈕高對比黑白互動 */
         .stButton > button {
             background-color: #18181B !important;
             color: #FAFAFA !important;
@@ -1147,7 +1170,6 @@ def inject_shadowedge_css() -> None:
             transform: translateY(-1px);
         }
 
-        /* 對話氣泡微調 */
         div[data-testid="stChatMessage"] {
             background-color: #121215;
             border: 1px solid var(--border-hairline);
@@ -1165,7 +1187,6 @@ def inject_shadowedge_css() -> None:
             50% { opacity: 0.35; }
         }
 
-        /* 手機版 RWD 適配 */
         @media (max-width: 768px) {
             .block-container {
                 padding-left: 0.85rem !important;
@@ -1191,7 +1212,7 @@ def inject_shadowedge_css() -> None:
 
 
 # ==============================================================================
-# 8. 登入閘門畫面（嚴格擋掉非白名單帳號）
+# 9. 登入閘門畫面與主工作台渲染
 # ==============================================================================
 def render_login_gate() -> None:
     st.markdown(
@@ -1228,13 +1249,10 @@ def render_login_gate() -> None:
             )
         else:
             st.warning(
-                f"尚未偵測到 `{CLIENT_SECRETS_FILE}`。請先放入 Google Cloud OAuth 憑證檔後重新整理。"
+                f"尚未偵測到 `{CLIENT_SECRETS_FILE}`。請先放入 Google Cloud OAuth 憑證檔或設定 `GOOGLE_CLIENT_SECRETS_JSON` 後重新整理。"
             )
 
 
-# ==============================================================================
-# 9. 主工作台渲染
-# ==============================================================================
 def extract_preview_html(messages: List[Dict]) -> Optional[str]:
     for msg in reversed(messages):
         if msg.get("role") != "assistant":
@@ -1256,9 +1274,9 @@ def extract_deliverable_markdown(messages: List[Dict]) -> Optional[str]:
 
 
 def run_gemini_turn(member: Dict[str, str], user_prompt: str, uploaded_context: str = "") -> str:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    api_key = get_config_value("GEMINI_API_KEY", "").strip()
     if not api_key:
-        return "⚠️ 系統尚未設定 `GEMINI_API_KEY` 環境變數，請管理員設定後再試。"
+        return "⚠️ 系統尚未設定 `GEMINI_API_KEY` 環境變數或 Secrets，請管理員設定後再試。"
 
     kb_context = search_local_kb(user_prompt, max_chars=3200)
     system_instruction = f"""
@@ -1334,7 +1352,6 @@ def main() -> None:
     company_creds = get_company_credentials()
     img_used = get_user_daily_image_usage(member["email"])
 
-    # 頂部品牌識別與登入成員職稱膠囊
     st.markdown(
         f"""
         <div class="se-topbar">
@@ -1351,7 +1368,6 @@ def main() -> None:
         unsafe_allow_html=True,
     )
 
-    # 側邊欄：身分資訊、官方帳號連線狀態、企業知識庫上傳、快捷商務成品指令
     with st.sidebar:
         st.markdown("### 成員與系統狀態")
         st.markdown(
@@ -1432,18 +1448,15 @@ def main() -> None:
                 st.session_state.clear()
                 st.rerun()
 
-    # 主畫面雙欄佈局：左側對話協作、右側即時預覽與成品舞台
     col_chat, col_stage = st.columns([1.15, 0.85], gap="large")
 
     with col_chat:
         st.markdown("#### 內部協作對話")
 
-        # 顯示歷史對話（最多 19 則）
         for msg in st.session_state["messages"]:
             with st.chat_message(msg["role"]):
                 st.markdown(msg["content"])
 
-        # 待二次確認操作卡片（按鈕 + 文字雙軌確認）
         pending = st.session_state.get("pending_action")
         if pending:
             st.markdown('<div class="se-confirm-box">', unsafe_allow_html=True)
@@ -1482,7 +1495,6 @@ def main() -> None:
             st.caption("提示：您也可以直接在下方對話框輸入「確認」或「取消」。")
             st.markdown("</div>", unsafe_allow_html=True)
 
-        # 單次對話隨附檔案分析器
         attached_file = st.file_uploader(
             "隨附分析檔案（報價需求單、客戶資料 PDF / Excel / CSV / 程式碼）",
             type=["pdf", "xlsx", "xls", "csv", "txt", "md", "py", "js", "html", "css", "json"],
@@ -1498,7 +1510,6 @@ def main() -> None:
             st.session_state["messages"].append({"role": "user", "content": final_prompt})
             save_user_history(member["email"], st.session_state["messages"])
 
-            # 文字二次確認攔截
             normalized = final_prompt.strip().lower()
             if st.session_state.get("pending_action") and normalized in ("確認", "確定", "好", "ok", "confirm", "yes"):
                 _, reply = execute_pending_action(member)
@@ -1516,7 +1527,6 @@ def main() -> None:
             save_user_history(member["email"], st.session_state["messages"])
             st.rerun()
 
-    # 右側舞台區：HTML/JS 即時預覽、概念圖展示與下載、商務文件匯出
     with col_stage:
         st.markdown("#### 視覺預覽與成品輸出舞台")
         tab_html, tab_img, tab_doc = st.tabs(["🌐 網頁版型即時預覽", "🖼️ 概念視覺圖", "📑 報價 / 交接文件下載"])
