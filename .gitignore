@@ -1,0 +1,6 @@
+client_secrets.json
+company_token.json
+shadowedge_data/
+.streamlit/secrets.toml
+__pycache__/
+*.pyc
