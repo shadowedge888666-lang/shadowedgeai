@@ -107,19 +107,19 @@ BRAND_CONFIG = {
 
 # 白名單成員與職稱對照表（請將實際員工 Google 信箱填入此字典，不在名單內一律拒絕登入）
 MEMBER_PROFILES: Dict[str, Dict[str, str]] = {
-    "yoshilee@gmail.com": {
+    "yoshilee20130215@gmail.com": {
         "name": "yoshilee",
         "title_en": "EXPERT DESIGNER",
-        "title_zh": "資深視覺設計師",
+        "title_zh": "專業視覺設計師",
         "focus": "專精視覺美學與細節打磨，掌控高難度視覺呈現與交付品質。",
     },
-    "kimmy@gmail.com": {
+    "st6481303@gmail.com": {
         "name": "Kimmy",
         "title_en": "DESIGN SUPERVISOR",
         "title_zh": "設計主管",
         "focus": "統籌專案風格與進度，嚴格把關視覺標準與驗收節點。",
     },
-    "lizzy@gmail.com": {
+    "st6481224@go.edu.tw": {
         "name": "Lizzy",
         "title_en": "DESIGN DIRECTOR",
         "title_zh": "設計總監",
