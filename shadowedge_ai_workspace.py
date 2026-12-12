@@ -638,7 +638,7 @@ def get_company_credentials() -> Optional[Credentials]:
             creds.refresh(Request())
             atomic_write_text(COMPANY_TOKEN_FILE, creds.to_json())
         return creds if creds and creds.valid else None
-    except Exception:
+    except Exception as e: st.sidebar.error(f"Token 載入失敗：{e}")
         return None
 
 
