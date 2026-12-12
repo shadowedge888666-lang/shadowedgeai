@@ -44,19 +44,19 @@ BRAND_CONFIG = {
 }
 
 MEMBER_PROFILES: Dict[str, Dict[str, str]] = {
-    "yoshilee20130215@gmail.com": {
+    "yoshilee@gmail.com": {
         "name": "yoshilee",
         "title_en": "EXPERT DESIGNER",
-        "title_zh": "專業視覺設計師",
+        "title_zh": "資深視覺設計師",
         "focus": "專精視覺美學與細節打磨，掌控高難度視覺呈現與交付品質。",
     },
-    "st6481303@gmail.com": {
+    "kimmy@gmail.com": {
         "name": "Kimmy",
         "title_en": "DESIGN SUPERVISOR",
         "title_zh": "設計主管",
         "focus": "統籌專案風格與進度，嚴格把關視覺標準與驗收節點。",
     },
-    "st6481224@go.edu.tw": {
+    "lizzy@gmail.com": {
         "name": "Lizzy",
         "title_en": "DESIGN DIRECTOR",
         "title_zh": "設計總監",
@@ -85,7 +85,6 @@ DRIVE_STORAGE_FOLDER_ID = (
 )
 KB_DRIVE_FOLDER_ID = os.getenv("KB_DRIVE_FOLDER_ID", "").strip()
 
-# 儲存層「無限則」；送給 Gemini 推理的最近對話上下文視窗（兼顧記憶與免費額度）
 LLM_CONTEXT_WINDOW_MESSAGES = int(os.getenv("LLM_CONTEXT_WINDOW_MESSAGES", "24"))
 DAILY_FREE_IMAGE_LIMIT = int(os.getenv("DAILY_FREE_IMAGE_LIMIT", "3"))
 TEXT_MODEL_ID = "gemini-3.5-flash-lite"
@@ -416,9 +415,6 @@ def drive_download_file_by_id(file_id: str, mime_type: str = "") -> Tuple[Option
         return None, f"讀取 Drive 檔案失敗：{e}"
 
 
-# ------------------------------------------------------------------------------
-# 多主題 + 共用大廳 / 個人私密草稿 + 無限則儲存 + 防覆蓋合併
-# ------------------------------------------------------------------------------
 def _workspace_filename(space: str, email: str) -> str:
     if space == "shared":
         return "workspace_shared_hall.json"
@@ -435,6 +431,7 @@ def _make_default_thread(title: str = "新對話", owner_name: str = "ShadowEdge
         "updated_at": now,
         "created_by": owner_name,
         "messages": [],
+        "deleted_msg_ids": [],
     }
 
 
@@ -494,12 +491,10 @@ def _normalize_workspace_store(raw_obj: object, space: str, email: str) -> Dict:
             "threads": threads,
         }
 
-    # 相容舊版單一 messages 陣列格式
     if isinstance(raw_obj, list):
         msgs = [_normalize_message(x, member) for x in raw_obj if isinstance(x, dict)]
         th = _make_default_thread(default_title, member["name"])
         th["messages"] = msgs
-        th["deleted_msg_ids"] = []
         return {
             "space": space,
             "active_thread_id": th["thread_id"],
@@ -507,7 +502,6 @@ def _normalize_workspace_store(raw_obj: object, space: str, email: str) -> Dict:
         }
 
     th = _make_default_thread(default_title, member["name"])
-    th["deleted_msg_ids"] = []
     return {
         "space": space,
         "active_thread_id": th["thread_id"],
@@ -516,7 +510,6 @@ def _normalize_workspace_store(raw_obj: object, space: str, email: str) -> Dict:
 
 
 def _merge_workspace_stores(cloud_store: Dict, local_store: Dict, space: str, email: str) -> Dict:
-    """先讀雲端最新版再做 msg_id / thread_id 去重合併，降低多人同時送訊覆蓋風險"""
     base = _normalize_workspace_store(cloud_store, space, email)
     incoming = _normalize_workspace_store(local_store, space, email)
 
@@ -602,7 +595,6 @@ def save_workspace_store(space: str, email: str, current_store: Dict) -> Tuple[b
     local_path = HISTORY_DIR / fname
     normalized_local = _normalize_workspace_store(current_store, space, email)
 
-    # 寫入前先抓一次雲端最新版做合併，避免多人同時送出互相覆蓋
     cloud_bytes = drive_download_bytes("chat_histories", fname)
     if cloud_bytes:
         try:
@@ -741,18 +733,14 @@ def extract_text_from_bytes(filename: str, raw: bytes) -> str:
         if ext == ".pdf":
             reader = PdfReader(BytesIO(raw))
             pages = [p.extract_text() or "" for p in reader.pages[:25]]
-            return "
-".join(pages)
+            return "\n".join(pages)
         elif ext in (".xlsx", ".xls"):
             xl = pd.ExcelFile(BytesIO(raw))
             parts = []
             for sheet in xl.sheet_names[:6]:
                 df = xl.parse(sheet).head(100)
-                parts.append(f"[工作表: {sheet}]
-{df.to_csv(index=False)}")
-            return "
-
-".join(parts)
+                parts.append(f"[工作表: {sheet}]\n{df.to_csv(index=False)}")
+            return "\n\n".join(parts)
         elif ext == ".csv":
             df = pd.read_csv(BytesIO(raw)).head(120)
             return df.to_csv(index=False)
@@ -766,9 +754,7 @@ def search_local_kb(query: str, max_chars: int = 3500) -> str:
     keywords = [w.lower() for w in re.split(r"[\s,，。？?！!、/]+", query) if len(w) >= 2]
     scored_chunks: List[Tuple[int, str]] = []
 
-    for block in SHADOWEDGE_WHITEPAPER_KB.strip().split("
-
-"):
+    for block in SHADOWEDGE_WHITEPAPER_KB.strip().split("\n\n"):
         score = sum(2 for kw in keywords if kw in block.lower())
         scored_chunks.append((score + 1, f"[白皮書] {block.strip()}"))
 
@@ -789,11 +775,7 @@ def search_local_kb(query: str, max_chars: int = 3500) -> str:
             break
         result.append(chunk)
         total += len(chunk)
-    return "
-
----
-
-".join(result)
+    return "\n\n---\n\n".join(result)
 
 
 # ==============================================================================
@@ -943,7 +925,7 @@ def handle_oauth_callback() -> None:
 
 
 # ==============================================================================
-# 5. AI 工具函式（知識庫/Drive 查詢、個人日曆、二次確認寄信與建行程、安全生圖）
+# 5. AI 工具函式
 # ==============================================================================
 def make_tools_for_member(member: Dict[str, str]):
     def query_company_knowledge_and_drive(keyword: str) -> str:
@@ -954,14 +936,13 @@ def make_tools_for_member(member: Dict[str, str]):
         sections = []
         local_hits = search_local_kb(keyword, max_chars=2800)
         if local_hits:
-            sections.append("【影鋒設計白皮書與知識庫檢索結果】
-" + local_hits)
+            sections.append("【影鋒設計白皮書與知識庫檢索結果】\n" + local_hits)
 
         company_creds = get_company_credentials()
         if company_creds:
             try:
                 drive_svc = build("drive", "v3", credentials=company_creds)
-                safe_kw = keyword.replace("'", "\'")
+                safe_kw = keyword.replace("'", "\\'")
                 q_parts = ["trashed = false", f"name contains '{safe_kw}'"]
                 if KB_DRIVE_FOLDER_ID:
                     q_parts.append(f"'{KB_DRIVE_FOLDER_ID}' in parents")
@@ -981,8 +962,7 @@ def make_tools_for_member(member: Dict[str, str]):
                         lines.append(
                             f"- {f['name']}（類型: {f['mimeType']}｜更新: {f.get('modifiedTime', '')}｜連結: {f.get('webViewLink', '')}）"
                         )
-                    sections.append("
-".join(lines))
+                    sections.append("\n".join(lines))
                 else:
                     sections.append("【公司官方雲端硬碟】未找到檔名符合該關鍵字的檔案。")
             except Exception as e:
@@ -990,9 +970,7 @@ def make_tools_for_member(member: Dict[str, str]):
         else:
             sections.append("【提示】尚未完成公司官方帳號雲端授權，僅顯示白皮書與本機知識庫。")
 
-        return "
-
-".join(sections)
+        return "\n\n".join(sections)
 
     def list_personal_calendar_events(max_results: int = 8) -> str:
         """查詢目前登入成員個人 Google 日曆的近期行程。"""
@@ -1022,8 +1000,7 @@ def make_tools_for_member(member: Dict[str, str]):
             for ev in items:
                 start = ev["start"].get("dateTime", ev["start"].get("date", ""))
                 lines.append(f"- {start}｜{ev.get('summary', '（無標題）')}")
-            return "
-".join(lines)
+            return "\n".join(lines)
         except Exception as e:
             return f"讀取個人日曆失敗：{e}"
 
@@ -1033,14 +1010,9 @@ def make_tools_for_member(member: Dict[str, str]):
             return "權限不足。"
 
         signature = (
-            f"
-
---
-"
-            f"{member['name']} | {member['title_en']}（{member['title_zh']}）
-"
-            f"影鋒設計 ShadowEdge Design
-"
+            f"\n\n--\n"
+            f"{member['name']} | {member['title_en']}（{member['title_zh']}）\n"
+            f"影鋒設計 ShadowEdge Design\n"
             f"Official Email: {BRAND_CONFIG['official_email']} | IG: {BRAND_CONFIG['instagram']}"
         )
         full_body = body.strip()
@@ -1256,11 +1228,10 @@ def inject_shadowedge_css() -> None:
 
         .block-container {
             padding-top: 1rem !important;
-            padding-bottom: 7.5rem !important;
+            padding-bottom: 8.5rem !important;
             max-width: 1460px;
         }
 
-        /* 頂部品牌列 */
         .se-topbar {
             display: flex;
             flex-wrap: wrap;
@@ -1303,7 +1274,6 @@ def inject_shadowedge_css() -> None:
             animation: sePulse 2.2s infinite;
         }
 
-        /* 仿 Gemini 側邊欄 */
         section[data-testid="stSidebar"] {
             background-color: var(--bg-sidebar) !important;
             border-right: 1px solid var(--border-hairline);
@@ -1379,7 +1349,6 @@ def inject_shadowedge_css() -> None:
             box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
         }
 
-        /* 逐則刪除按鈕精巧化 */
         .se-del-btn button {
             padding: 0px 6px !important;
             min-height: 24px !important;
@@ -1395,7 +1364,6 @@ def inject_shadowedge_css() -> None:
             border-color: rgba(248, 113, 113, 0.25) !important;
         }
 
-        /* 桌機版右側舞台固定跟隨 */
         @media (min-width: 769px) {
             .se-sticky-stage {
                 position: sticky;
@@ -1406,7 +1374,6 @@ def inject_shadowedge_css() -> None:
             }
         }
 
-        /* 底部輸入區固定貼底與「+」選單膠囊感 */
         .se-bottom-dock {
             position: fixed;
             left: 0;
@@ -1425,7 +1392,6 @@ def inject_shadowedge_css() -> None:
             padding: 8px 12px 10px 12px;
             box-shadow: 0 -6px 28px rgba(0, 0, 0, 0.65);
         }
-        /* 隱藏預設 stChatInput 外部多餘外框，使其融入固定膠囊 */
         div[data-testid="stChatInput"] {
             position: relative !important;
             bottom: auto !important;
@@ -1470,7 +1436,6 @@ def inject_shadowedge_css() -> None:
             50% { opacity: 0.35; }
         }
 
-        /* 手機版 RWD 優化 */
         @media (max-width: 768px) {
             .block-container {
                 padding-left: 0.65rem !important;
@@ -1510,7 +1475,6 @@ def inject_shadowedge_css() -> None:
 
 
 def trigger_scroll_to_bottom() -> None:
-    """觸發自動捲動到訊息最底部"""
     st.session_state["se_auto_scroll_nonce"] = uuid.uuid4().hex[:8]
 
 
@@ -1619,7 +1583,6 @@ def run_gemini_turn(
 {kb_context}
 """
 
-    # 畫面與雲端存檔為「無限則」；送給 LLM 時帶入最近 LLM_CONTEXT_WINDOW_MESSAGES 則控管額度
     recent_msgs = thread_messages[-LLM_CONTEXT_WINDOW_MESSAGES:]
     contents: List[types.Content] = []
     for m in recent_msgs:
@@ -1632,10 +1595,7 @@ def run_gemini_turn(
 
     combined_user_text = f"[{member['name']} · {member['title_en']}]: {user_prompt}"
     if uploaded_context:
-        combined_user_text += f"
-
-【本次隨附檔案內容摘要】
-{uploaded_context[:7000]}"
+        combined_user_text += f"\n\n【本次隨附檔案內容摘要】\n{uploaded_context[:7000]}"
     contents.append(types.Content(role="user", parts=[types.Part.from_text(text=combined_user_text)]))
 
     try:
@@ -1679,13 +1639,13 @@ def main() -> None:
     if "pending_action" not in st.session_state:
         st.session_state["pending_action"] = None
     if "active_space" not in st.session_state:
-        st.session_state["active_space"] = "shared"  # "shared" 共用大廳 | "private" 個人私密草稿
+        st.session_state["active_space"] = "shared"
     if "side_drawer_mode" not in st.session_state:
-        st.session_state["side_drawer_mode"] = None  # None | "media" | "templates" | "kb"
+        st.session_state["side_drawer_mode"] = None
     if "plus_menu_open" not in st.session_state:
         st.session_state["plus_menu_open"] = False
     if "attached_drive_files" not in st.session_state:
-        st.session_state["attached_drive_files"] = []  # [{"id": ..., "name": ..., "text": ...}]
+        st.session_state["attached_drive_files"] = []
 
     handle_oauth_callback()
 
@@ -1706,7 +1666,6 @@ def main() -> None:
     company_creds = get_company_credentials()
     img_used = get_user_daily_image_usage(member["email"])
 
-    # 頂部品牌識別列
     space_label = "🏢 全員共用大廳" if space == "shared" else "🔒 個人私密草稿"
     st.markdown(
         f"""
@@ -1726,13 +1685,9 @@ def main() -> None:
 
     quick_prompt: Optional[str] = None
 
-    # ==========================================================================
-    # 左側邊欄（仿 Gemini 深色極簡導覽：新對話 / 媒體庫 / 空間切換 / 全部對話串）
-    # ==========================================================================
     with st.sidebar:
         if st.button("✏️  新對話", use_container_width=True, key="btn_new_thread"):
             new_th = _make_default_thread("新對話", member["name"])
-            new_th["deleted_msg_ids"] = []
             store["threads"].insert(0, new_th)
             store["active_thread_id"] = new_th["thread_id"]
             save_workspace_store(space, member["email"], store)
@@ -1756,7 +1711,6 @@ def main() -> None:
                 None if st.session_state["side_drawer_mode"] == "kb" else "kb"
             )
 
-        # 空間切換（共用大廳 vs 個人私密草稿）
         st.markdown('<div class="se-side-section-label">工作空間</div>', unsafe_allow_html=True)
         c_sp1, c_sp2 = st.columns(2)
         with c_sp1:
@@ -1782,7 +1736,6 @@ def main() -> None:
                 trigger_scroll_to_bottom()
                 st.rerun()
 
-        # 全部對話主題列表
         st.markdown('<div class="se-side-section-label">全部對話</div>', unsafe_allow_html=True)
         for th in store.get("threads", []):
             tid = th["thread_id"]
@@ -1796,7 +1749,6 @@ def main() -> None:
                 trigger_scroll_to_bottom()
                 st.rerun()
 
-        # 側欄工具抽屜內容（媒體庫 / 商務範本 / 知識庫與同步）
         drawer = st.session_state.get("side_drawer_mode")
         if drawer == "templates":
             st.markdown('<div class="se-side-section-label">快捷商務成品</div>', unsafe_allow_html=True)
@@ -1856,7 +1808,6 @@ def main() -> None:
                 trigger_scroll_to_bottom()
                 st.rerun()
 
-        # 側欄底部：登入成員與狀態
         st.markdown(
             f"""
             <div class="se-side-footer">
@@ -1873,14 +1824,9 @@ def main() -> None:
             st.session_state.clear()
             st.rerun()
 
-    # ==========================================================================
-    # 主畫面雙欄：左側對話串（AI 無框 + 使用者深灰氣泡 + 逐則刪除）
-    #           右側固定舞台（桌機 sticky）
-    # ==========================================================================
     col_chat, col_stage = st.columns([1.15, 0.85], gap="large")
 
     with col_chat:
-        # 主題標題列（支援重新命名）
         th_col1, th_col2 = st.columns([0.78, 0.22])
         with th_col1:
             st.markdown(f"#### {active_thread.get('title', '新對話')}")
@@ -1898,7 +1844,6 @@ def main() -> None:
                         save_workspace_store(space, member["email"], store)
                         st.rerun()
 
-        # 渲染所有訊息（無限則，每則支援單獨刪除）
         msgs = active_thread.get("messages", [])
         if not msgs:
             st.caption("此對話目前沒有訊息。可在下方輸入需求，或點擊左側「✏️ 新對話」開新主題。")
@@ -1948,7 +1893,6 @@ def main() -> None:
                         msg_to_delete_id = mid
                     st.markdown('</div>', unsafe_allow_html=True)
 
-        # 執行逐則刪除並同步雲端
         if msg_to_delete_id:
             deleted_set = set(active_thread.get("deleted_msg_ids") or [])
             deleted_set.add(msg_to_delete_id)
@@ -1960,30 +1904,23 @@ def main() -> None:
             save_workspace_store(space, member["email"], store)
             st.rerun()
 
-        # 待二次確認操作卡片
         pending = st.session_state.get("pending_action")
         if pending:
             st.markdown('<div class="se-confirm-box">', unsafe_allow_html=True)
             st.markdown("#### ⚠️ 外部執行二次確認（安全防護）")
             if pending["type"] == "send_company_email":
                 st.markdown(
-                    f"- **寄件官方帳號**：`{pending['sender']}`
-"
-                    f"- **經辦成員署名**：`{pending['handler_display']}`
-"
-                    f"- **收件人**：`{pending['to_email']}`
-"
+                    f"- **寄件官方帳號**：`{pending['sender']}`\n"
+                    f"- **經辦成員署名**：`{pending['handler_display']}`\n"
+                    f"- **收件人**：`{pending['to_email']}`\n"
                     f"- **信件主旨**：{pending['subject']}"
                 )
                 st.text_area("信件內文預覽", value=pending["body"], height=150, disabled=True)
             elif pending["type"] == "create_calendar_event":
                 st.markdown(
-                    f"- **寫入日曆帳號**：`{pending['owner_display']}`
-"
-                    f"- **行程標題**：{pending['summary']}
-"
-                    f"- **時間區間**：`{pending['start_iso']}` ～ `{pending['end_iso']}`
-"
+                    f"- **寫入日曆帳號**：`{pending['owner_display']}`\n"
+                    f"- **行程標題**：{pending['summary']}\n"
+                    f"- **時間區間**：`{pending['start_iso']}` ～ `{pending['end_iso']}`\n"
                     f"- **備註**：{pending.get('description') or '無'}"
                 )
 
@@ -2011,15 +1948,11 @@ def main() -> None:
             st.caption("提示：也可直接在下方輸入「確認」或「取消」。")
             st.markdown("</div>", unsafe_allow_html=True)
 
-        # 底部錨點與「↓」向下捲動按鈕
         st.markdown('<div id="se-chat-bottom-anchor"></div>', unsafe_allow_html=True)
         if st.button("↓ 跳至最新底部", key="btn_scroll_down"):
             trigger_scroll_to_bottom()
             st.rerun()
 
-    # ==========================================================================
-    # 右側固定舞台（桌機 sticky：網頁即時預覽 / 概念視覺圖 / 報價與交接文件）
-    # ==========================================================================
     with col_stage:
         st.markdown('<div class="se-sticky-stage">', unsafe_allow_html=True)
         st.markdown("#### 視覺預覽與成品舞台")
@@ -2079,9 +2012,6 @@ def main() -> None:
 
         st.markdown("</div>", unsafe_allow_html=True)
 
-    # ==========================================================================
-    # 固定底部輸入區：左側「+」選單（本機上傳 ＋ 加入雲端硬碟檔案）＋ 文字輸入框
-    # ==========================================================================
     st.markdown('<div class="se-bottom-dock"><div class="se-bottom-inner">', unsafe_allow_html=True)
 
     top_bar_cols = st.columns([0.14, 0.86])
@@ -2157,7 +2087,6 @@ def main() -> None:
 
     final_prompt = quick_prompt or user_input
     if final_prompt:
-        # 若第一則訊息且標題仍為「新對話」，自動用前 16 字命名主題
         if not active_thread.get("messages") and active_thread.get("title") in ("新對話", ""):
             clean_title = re.sub(r"\s+", " ", final_prompt.strip())[:16]
             if clean_title:
@@ -2188,19 +2117,13 @@ def main() -> None:
             context_parts: List[str] = []
             if local_attached is not None:
                 context_parts.append(
-                    f"[本機檔案: {local_attached.name}]
-"
+                    f"[本機檔案: {local_attached.name}]\n"
                     + extract_text_from_bytes(local_attached.name, local_attached.getvalue())
                 )
             for df in st.session_state.get("attached_drive_files", []):
-                context_parts.append(f"[Google Drive 檔案: {df['name']}]
-{df.get('text', '')}")
+                context_parts.append(f"[Google Drive 檔案: {df['name']}]\n{df.get('text', '')}")
 
-            combined_ctx = "
-
----
-
-".join(context_parts)
+            combined_ctx = "\n\n---\n\n".join(context_parts)
             with st.spinner("影鋒設計 AI 正在處理需求並同步雲端..."):
                 reply = run_gemini_turn(
                     member=member,
@@ -2223,13 +2146,11 @@ def main() -> None:
         active_thread["updated_at"] = now_taipei_str()
         save_workspace_store(space, member["email"], store)
 
-        # 清空本次已掛載檔案並收合「＋」選單，觸發自動捲動到最底部
         st.session_state["attached_drive_files"] = []
         st.session_state["plus_menu_open"] = False
         trigger_scroll_to_bottom()
         st.rerun()
 
-    # 渲染自動跳底腳本（若剛送出或切換對話）
     render_scroll_anchor_and_script(st.session_state.pop("se_auto_scroll_nonce", None))
 
 
