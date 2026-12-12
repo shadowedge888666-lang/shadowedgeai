@@ -630,17 +630,27 @@ def search_local_kb(query: str, max_chars: int = 3500) -> str:
 # 5. 雙帳號 Google OAuth 驗證與服務連線（含 PKCE code_verifier 持久化）
 # ==============================================================================
 def get_company_credentials() -> Optional[Credentials]:
-    if not COMPANY_TOKEN_FILE.exists():
+    token_raw = get_config_value("COMPANY_TOKEN_JSON", "")
+    if not token_raw and not COMPANY_TOKEN_FILE.exists():
+        st.sidebar.caption("診斷：未讀到 COMPANY_TOKEN_JSON，且本機無 company_token.json")
         return None
     try:
         creds = Credentials.from_authorized_user_file(str(COMPANY_TOKEN_FILE), COMPANY_SCOPES)
-        if creds and creds.expired and creds.refresh_token:
+        if not creds:
+            st.sidebar.caption("診斷：Credentials 物件為空")
+            return None
+        if creds.expired and creds.refresh_token:
             creds.refresh(Request())
             atomic_write_text(COMPANY_TOKEN_FILE, creds.to_json())
-        return creds if creds and creds.valid else None
-    except Exception:
+        if not creds.valid:
+            st.sidebar.caption(
+                f"診斷：憑證無效（has_refresh={bool(creds.refresh_token)}）"
+            )
+            return None
+        return creds
+    except Exception as e:
+        st.sidebar.caption(f"診斷例外：{e}")
         return None
-
 
 def get_user_credentials() -> Optional[Credentials]:
     token_dict = st.session_state.get("user_token_dict")
