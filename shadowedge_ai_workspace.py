@@ -46,7 +46,7 @@ BRAND_CONFIG = {
 }
 
 MEMBER_PROFILES: Dict[str, Dict[str, str]] = {
-    "yoshilee20130215@gmail.com": {
+    "st6481608@go.edu.tw": {
         "name": "yoshilee",
         "title_en": "EXPERT DESIGNER",
         "title_zh": "資深視覺設計師",
